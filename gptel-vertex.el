@@ -269,9 +269,9 @@ PROMPTS is a list of plists with :role and :content keys."
 
 PROMPTS is a list of message plists."
   (let ((request-body
-         `(:anthropic_version "vertex-2023-10-16"
-           :messages ,(vconcat prompts)
-           :max_tokens ,(or gptel-max-tokens 4096))))
+         `( :anthropic_version "vertex-2023-10-16"
+            :messages ,(vconcat prompts)
+            :max_tokens ,(or gptel-max-tokens 4096))))
     (when gptel--system-message
       (plist-put request-body :system gptel--system-message))
     (when gptel-temperature
@@ -303,39 +303,30 @@ PROMPTS is a list of message plists."
 
 PROMPTS is a list of message plists."
   (let ((prompts-plist
-         `(:contents ,(vconcat prompts)
-           :safetySettings
-           [(:category "HARM_CATEGORY_HARASSMENT" :threshold "BLOCK_NONE")
-            (:category "HARM_CATEGORY_SEXUALLY_EXPLICIT" :threshold "BLOCK_NONE")
-            (:category "HARM_CATEGORY_DANGEROUS_CONTENT" :threshold "BLOCK_NONE")
-            (:category "HARM_CATEGORY_HATE_SPEECH" :threshold "BLOCK_NONE")]))
+         `( :contents ,(vconcat prompts)
+            :safetySettings
+            [(:category "HARM_CATEGORY_HARASSMENT" :threshold "BLOCK_NONE")
+             (:category "HARM_CATEGORY_SEXUALLY_EXPLICIT" :threshold "BLOCK_NONE")
+             (:category "HARM_CATEGORY_DANGEROUS_CONTENT" :threshold "BLOCK_NONE")
+             (:category "HARM_CATEGORY_HATE_SPEECH" :threshold "BLOCK_NONE")]))
         params)
     (when gptel--system-message
-      (plist-put prompts-plist :system_instruction
+      (plist-put prompts-plist :systemInstruction
                  `(:parts [(:text ,gptel--system-message)])))
     (when gptel-use-tools
       (when (eq gptel-use-tools 'force)
-        (plist-put prompts-plist :tool_config
-                   '(:function_calling_config (:mode "ANY"))))
-      (when gptel-tools
+        (plist-put prompts-plist :toolConfig
+                   '(:functionCallingConfig (:mode "ANY"))))
+      (if gptel-tools
+          (plist-put prompts-plist :tools
+                     (gptel--parse-tools gptel-backend gptel-tools))
         (plist-put prompts-plist :tools
-                   (gptel--parse-tools gptel-backend gptel-tools))))
+                   [(:google_search ())
+                    (:url_context ())])))
     (when gptel-temperature
-      (setq params (plist-put params :temperature (max gptel-temperature 1.0))))
+      (setq params (plist-put params :temperature gptel-temperature)))
     (when gptel-max-tokens
       (setq params (plist-put params :maxOutputTokens gptel-max-tokens)))
-    ;; Handle reasoning/thinking based on model
-    (let ((model-name (gptel--model-name gptel-model)))
-      (cond
-       ;; Gemini 3: Uses thinkingLevel in thinkingConfig (always enabled, can only control depth)
-       ((string-match-p "^gemini-3" model-name)
-        ;; Default is "HIGH", set to "LOW" if reasoning is disabled
-        (setq params (plist-put params :thinkingConfig
-                                `(:thinkingLevel ,(if gptel-include-reasoning "HIGH" "LOW")))))
-       ;; Gemini 2.5 Pro: Uses thinkingConfig with includeThoughts (can be enabled/disabled)
-       ((and gptel-include-reasoning
-             (string-match-p "gemini-2\\.5-pro" model-name))
-        (setq params (plist-put params :thinkingConfig '(:includeThoughts t))))))
     (when gptel--schema
       (setq params (nconc params (gptel-vertex--gemini-filter-schema
                                   (gptel--parse-schema gptel-backend gptel--schema)))))
@@ -476,7 +467,7 @@ TOOLS is a list of `gptel-tool' structs."
                                            (plist-get arg :name)))
                         (gptel-tool-args tool)))))))
    into tool-specs
-   finally return `[(:function_declarations ,(vconcat tool-specs))]))
+   finally return `[(:functionDeclarations ,(vconcat tool-specs))]))
 
 (cl-defmethod gptel--parse-tool-results ((_backend gptel-vertex) tool-use)
   "Return a prompt containing tool call results in TOOL-USE.
@@ -515,8 +506,9 @@ Dispatches to appropriate format based on current model."
             (let ((result (plist-get tool-call :result))
                   (name (plist-get tool-call :name)))
               `(:functionResponse
-                (:name ,name :response
-                 (:name ,name :content ,result)))))
+                ( :name ,name
+                  :response ( :name ,name
+                              :content ,result)))))
           tool-use))))
       (_ (error "Unsupported publisher for tool results: %s" publisher)))))
 
@@ -606,14 +598,14 @@ Return accumulated text since last call.  Mutate INFO with metadata."
                    data :messages
                    (vconcat
                     prompts
-                    `((:role "assistant"
-                       :content ,(vconcat
-                                  (and-let* ((strs (plist-get info :partial_text)))
-                                    `((:type "text" :text ,(apply #'concat (nreverse strs)))))
-                                  (mapcar (lambda (tool-call)
-                                            (append (list :type "tool_use")
-                                                    (copy-sequence tool-call)))
-                                          tool-use))))))
+                    `(( :role "assistant"
+                        :content ,(vconcat
+                                   (and-let* ((strs (plist-get info :partial_text)))
+                                     `((:type "text" :text ,(apply #'concat (nreverse strs)))))
+                                   (mapcar (lambda (tool-call)
+                                             (append (list :type "tool_use")
+                                                     (copy-sequence tool-call)))
+                                           tool-use))))))
                   (plist-put info :partial_text nil)
                   (mapc (lambda (tool-call)
                           (plist-put tool-call :args (plist-get tool-call :input))
@@ -795,9 +787,10 @@ PROMPT-LIST is either simple (strings) or advanced (role-content pairs)."
               (list
                :role "assistant"
                :content
-               `[(:type "tool_use" :id ,(plist-get call :id)
-                  :name ,(plist-get call :name)
-                  :input ,(plist-get call :args))])
+               `[( :type "tool_use"
+                   :id ,(plist-get call :id)
+                   :name ,(plist-get call :name)
+                   :input ,(plist-get call :args))])
               prompts)
              (push (gptel--parse-tool-results backend (list (cdr entry))) prompts))))
         (nreverse prompts))
@@ -826,8 +819,8 @@ PROMPT-LIST is either simple (strings) or advanced (role-content pairs)."
                    full-prompt))
             (`(tool . ,call)
              (push (list :role "model"
-                         :parts (vector `(:functionCall (:name ,(plist-get call :name)
-                                                         :args ,(plist-get call :args)))))
+                         :parts (vector `(:functionCall ( :name ,(plist-get call :name)
+                                                          :args ,(plist-get call :args)))))
                    full-prompt)
              (push (gptel--parse-tool-results backend (list (cdr entry))) full-prompt))))
         (nreverse full-prompt))
@@ -884,8 +877,10 @@ MAX-ENTRIES limits the number of conversation turns parsed."
                        (push (gptel--parse-tool-results backend (list tool-call))
                              prompts)
                        (push (list :role "assistant"
-                                   :content `[(:type "tool_use" :id ,id :name ,name
-                                               :input ,arguments)])
+                                   :content `[( :type "tool_use"
+                                                :id ,id
+                                                :name ,name
+                                                :input ,arguments)])
                              prompts))
                    ((end-of-file invalid-read-syntax)
                     (message (format "Could not parse tool-call %s on line %s"
@@ -936,8 +931,8 @@ MAX-ENTRIES limits the number of conversation turns parsed."
                            prompts)
                      (push (list :role "model"
                                  :parts
-                                 (vector `(:functionCall (:name ,name
-                                                          :args ,arguments))))
+                                 (vector `(:functionCall ( :name ,name
+                                                           :args ,arguments))))
                            prompts))
                  ((end-of-file invalid-read-syntax)
                   (message (format "Could not parse tool-call on line %s"
@@ -992,16 +987,16 @@ The output is a vector of entries in a backend-appropriate format."
                                  "trying to send unsupported MIME type %s")
                          mime))))
    and collect
-   `(:type ,type
-     :source (:type "base64"
-              :media_type ,(plist-get part :mime)
-              :data ,(gptel--base64-encode media)))
+   `( :type ,type
+      :source ( :type "base64"
+                :media_type ,(plist-get part :mime)
+                :data ,(gptel--base64-encode media)))
    into parts-array
    else if (plist-get part :textfile) collect
-   `(:type "text"
-     :text ,(with-temp-buffer
-              (gptel--insert-file-string (plist-get part :textfile))
-              (buffer-string)))
+   `( :type "text"
+      :text ,(with-temp-buffer
+               (gptel--insert-file-string (plist-get part :textfile))
+               (buffer-string)))
    into parts-array
    finally return (vconcat parts-array)))
 
@@ -1027,8 +1022,8 @@ The output is a vector of entries in a backend-appropriate format."
    else if media
    collect
    `(:inline_data
-     (:mime_type ,(plist-get part :mime)
-      :data ,(gptel--base64-encode media)))
+     ( :mime_type ,(plist-get part :mime)
+       :data ,(gptel--base64-encode media)))
    into parts-array
    else if (plist-get part :textfile)
    collect
